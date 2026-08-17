@@ -1,18 +1,20 @@
 ```
-# Lazarus/Pascal build artifacts
-*.compiled
-*.o
-*.ppu
-*.rsj
-*.s
-*.compiled
-lib/
-backup/
+# Delphi/Free Pascal build artifacts
+*.dcu
+*.dsk
+*.dproj.local
+*.identcache
+*.stat
+*.tvsconfig
+*.local
 
 # IDE specific
-.lazarus/
+*.groupproj
+*.groupproj.local
+*.bdsproj
+*.bdsgroup
 
-# Generated files
-*.res
-*.compiled
+# Backup files
+*.~*
+*~
 ```
