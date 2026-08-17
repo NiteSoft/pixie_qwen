@@ -4,24 +4,26 @@ interface
 
 uses
   Windows, Messages, SysUtils, Variants, Classes, Graphics, Controls, Forms,
-  Dialogs, ExtCtrls, StdCtrls, ComCtrls;
+  Dialogs, ExtCtrls, StdCtrls, ComCtrls,
+  Pixie.HtmlView.VCL, Pixie.Element, Pixie.Document;
 
 type
   TFormDBSchema = class(TForm)
     Panel1: TPanel;
-    PixieHtmlView: TPanel; // Замените на ваш TPixieHtmlView при подключении
     Label1: TLabel;
     procedure FormCreate(Sender: TObject);
-    procedure PixieHtmlViewMouseDown(Sender: TObject; Button: TMouseButton;
-      Shift: TShiftState; X, Y: Integer);
-    procedure PixieHtmlViewMouseMove(Sender: TObject; Shift: TShiftState; X,
-      Y: Integer);
-    procedure PixieHtmlViewMouseUp(Sender: TObject; Button: TMouseButton;
-      Shift: TShiftState; X, Y: Integer);
+    procedure FormDestroy(Sender: TObject);
   private
-    FDragging: Boolean;
-    FDragStartX, FDragStartY: Integer;
-    FOriginalLeft, FOriginalTop: Integer;
+    PixieHtmlView: TPixieHtmlView;
+    FDraggingTable: TPixieElement;
+    FDragOffsetX, FDragOffsetY: TPixiePixel;
+    
+    function HandleElementClick(Sender: TObject; El: TObject): Boolean;
+    procedure HandleMouseDown(IsLeft, IsDouble: Boolean; X, Y: Integer);
+    procedure HandleMouseMove(X, Y: Integer);
+    procedure HandleMouseUp(IsLeft: Boolean; X, Y: Integer);
+    function GetTableElementAt(X, Y: Integer): TPixieElement;
+    procedure UpdateTablePosition(TableEl: TPixieElement; NewLeft, NewTop: TPixiePixel);
     procedure GenerateDatabaseSchemaHTML;
   public
   end;
@@ -35,33 +37,158 @@ implementation
 
 procedure TFormDBSchema.FormCreate(Sender: TObject);
 begin
-  // Настройка панели для отображения HTML (замените на TPixieHtmlView)
+  Caption := 'Схема базы данных - перетаскивание таблиц';
+  Width := 1200;
+  Height := 800;
+  
+  Panel1 := TPanel.Create(Self);
+  Panel1.Parent := Self;
+  Panel1.Align := alClient;
+  Panel1.Color := clWhite;
+  
+  Label1 := TLabel.Create(Self);
+  Label1.Parent := Panel1;
+  Label1.Align := alBottom;
+  Label1.Height := 30;
+  Label1.Caption := 'Перетаскивайте таблицы мышкой за заголовок';
+  Label1.Layout := tlCenter;
+  Label1.Font.Size := 12;
+  
+  // Создаем TPixieHtmlView программно
+  PixieHtmlView := TPixieHtmlView.Create(Self);
+  PixieHtmlView.Parent := Panel1;
   PixieHtmlView.Align := alClient;
   PixieHtmlView.Color := clWhite;
-  PixieHtmlView.ParentColor := False;
+  PixieHtmlView.OnElementClick := HandleElementClick;
   
-  // Включаем перетаскивание
-  PixieHtmlView.Cursor := crHandPoint;
-  
-  FDragging := False;
+  FDraggingTable := nil;
   
   // Генерируем и отображаем схему БД
   GenerateDatabaseSchemaHTML;
 end;
 
+procedure TFormDBSchema.FormDestroy(Sender: TObject);
+begin
+  // PixieHtmlView освобождается автоматически как дочерний компонент
+end;
+
+function TFormDBSchema.HandleElementClick(Sender: TObject; El: TObject): Boolean;
+var
+  TableEl: TPixieElement;
+begin
+  // Обработка клика на таблицу
+  TableEl := TPixieElement(El);
+  if (TableEl <> nil) and (TableEl.ClassName = 'TPixieElDiv') then
+  begin
+    // Проверяем, что это таблица (имеет data-table атрибут)
+    if TableEl.GetAttribute('data-table') <> '' then
+    begin
+      Label1.Caption := 'Выбрана таблица: ' + TableEl.GetAttribute('data-table');
+      Result := True;
+      Exit;
+    end;
+  end;
+  Result := False;
+end;
+
+procedure TFormDBSchema.HandleMouseDown(IsLeft, IsDouble: Boolean; X, Y: Integer);
+var
+  TableEl: TPixieElement;
+  HeaderEl: TPixieElement;
+  Rect: TPixiePosition;
+begin
+  if not IsLeft or (PixieHtmlView.Document = nil) then Exit;
+  
+  // Находим элемент под курсором
+  TableEl := GetTableElementAt(X, Y);
+  if TableEl = nil then Exit;
+  
+  // Проверяем, что кликнули на заголовок таблицы
+  HeaderEl := TableEl.GetFirstChild;
+  while (HeaderEl <> nil) do
+  begin
+    if HeaderEl.GetAttribute('class') = 'table-header' then
+    begin
+      // Вычисляем смещение курсора относительно левого верхнего угла таблицы
+      Rect := HeaderEl.GetContentRect;
+      FDragOffsetX := X - Rect.Left;
+      FDragOffsetY := Y - Rect.Top;
+      FDraggingTable := TableEl;
+      Label1.Caption := 'Перетаскивание: ' + TableEl.GetAttribute('data-table');
+      Break;
+    end;
+    HeaderEl := HeaderEl.GetNextSibling;
+  end;
+end;
+
+procedure TFormDBSchema.HandleMouseMove(X, Y: Integer);
+begin
+  if FDraggingTable <> nil then
+  begin
+    // Обновляем позицию таблицы
+    UpdateTablePosition(FDraggingTable, X - FDragOffsetX, Y - FDragOffsetY);
+  end;
+end;
+
+procedure TFormDBSchema.HandleMouseUp(IsLeft: Boolean; X, Y: Integer);
+begin
+  if FDraggingTable <> nil then
+  begin
+    Label1.Caption := 'Таблица "' + FDraggingTable.GetAttribute('data-table') + '" перемещена';
+    FDraggingTable := nil;
+    PixieHtmlView.Invalidate;
+  end;
+end;
+
+function TFormDBSchema.GetTableElementAt(X, Y: Integer): TPixieElement;
+var
+  RootRender: Pointer;
+begin
+  Result := nil;
+  if PixieHtmlView.Document = nil then Exit;
+  
+  // Получаем корневой RenderItem и используем GetElementByPoint
+  RootRender := PixieHtmlView.Document.GetRootRender;
+  if RootRender = nil then Exit;
+  
+  // Ищем элемент под курсором через RenderItem
+  Result := TPixieRenderItem(RootRender).GetElementByPoint(X, Y, X, Y, nil);
+  if Result = nil then Exit;
+  
+  // Поднимаемся к родительскому элементу таблицы
+  while (Result <> nil) and (Result.GetAttribute('data-table') = '') do
+  begin
+    Result := Result.GetParent;
+  end;
+end;
+
+procedure TFormDBSchema.UpdateTablePosition(TableEl: TPixieElement; NewLeft, NewTop: TPixiePixel);
+var
+  Style: string;
+begin
+  if TableEl = nil then Exit;
+  
+  // Обновляем style атрибут с новыми координатами
+  Style := Format('left: %.0fpx; top: %.0fpx;', [NewLeft, NewTop]);
+  TableEl.SetAttribute('style', Style);
+  
+  // Перерисовываем документ
+  PixieHtmlView.Document.Rebuild;
+end;
+
 procedure TFormDBSchema.GenerateDatabaseSchemaHTML;
 var
   HTML: string;
-  Stream: TStringStream;
 begin
   // Формируем HTML с таблицами базы данных и SVG связями
+  // Важно: у каждой таблицы есть id и data-table атрибуты для поиска в коде Delphi
   HTML := 
     '<!DOCTYPE html>' +
     '<html>' +
     '<head>' +
     '  <style>' +
     '    body { font-family: Arial, sans-serif; margin: 0; padding: 20px; background: #f5f5f5; }' +
-    '    .schema-container { position: relative; width: 100%; height: 600px; }' +
+    '    .schema-container { position: relative; width: 100%; height: 700px; }' +
     '    .table-box {' +
     '      position: absolute;' +
     '      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);' +
@@ -71,7 +198,6 @@ begin
     '      padding: 0;' +
     '      min-width: 200px;' +
     '      user-select: none;' +
-    '      cursor: move;' +
     '    }' +
     '    .table-header {' +
     '      background: rgba(0,0,0,0.2);' +
@@ -106,7 +232,7 @@ begin
     '    </svg>' +
     '    ' +
     '    <!-- Таблица Users -->' +
-    '    <div class="table-box" style="left: 50px; top: 50px;" data-table="Users">' +
+    '    <div id="table-users" class="table-box" data-table="Users" style="left: 50px; top: 50px;">' +
     '      <div class="table-header">📊 Users</div>' +
     '      <div class="table-columns">' +
     '        <div class="column pk">🔑 id: INT (PK)</div>' +
@@ -117,7 +243,7 @@ begin
     '    </div>' +
     '    ' +
     '    <!-- Таблица Orders -->' +
-    '    <div class="table-box" style="left: 500px; top: 50px;" data-table="Orders">' +
+    '    <div id="table-orders" class="table-box" data-table="Orders" style="left: 500px; top: 50px;">' +
     '      <div class="table-header">📋 Orders</div>' +
     '      <div class="table-columns">' +
     '        <div class="column pk">🔑 id: INT (PK)</div>' +
@@ -128,7 +254,7 @@ begin
     '    </div>' +
     '    ' +
     '    <!-- Таблица OrderItems -->' +
-    '    <div class="table-box" style="left: 850px; top: 200px;" data-table="OrderItems">' +
+    '    <div id="table-orderitems" class="table-box" data-table="OrderItems" style="left: 850px; top: 200px;">' +
     '      <div class="table-header">📝 OrderItems</div>' +
     '      <div class="table-columns">' +
     '        <div class="column pk">🔑 id: INT (PK)</div>' +
@@ -140,7 +266,7 @@ begin
     '    </div>' +
     '    ' +
     '    <!-- Таблица Products -->' +
-    '    <div class="table-box" style="left: 850px; top: 400px;" data-table="Products">' +
+    '    <div id="table-products" class="table-box" data-table="Products" style="left: 850px; top: 400px;">' +
     '      <div class="table-header">📦 Products</div>' +
     '      <div class="table-columns">' +
     '        <div class="column pk">🔑 id: INT (PK)</div>' +
@@ -150,103 +276,11 @@ begin
     '      </div>' +
     '    </div>' +
     '  </div>' +
-    '  ' +
-    '  <script>' +
-    '    // JavaScript для перетаскивания таблиц внутри HTML' +
-    '    const tables = document.querySelectorAll(".table-box");' +
-    '    let draggedElement = null;' +
-    '    let offsetX, offsetY;' +
-    '    ' +
-    '    tables.forEach(table => {' +
-    '      table.addEventListener("mousedown", function(e) {' +
-    '        draggedElement = this;' +
-    '        offsetX = e.clientX - this.getBoundingClientRect().left;' +
-    '        offsetY = e.clientY - this.getBoundingClientRect().top;' +
-    '        this.style.zIndex = 1000;' +
-    '        this.style.opacity = 0.9;' +
-    '      });' +
-    '    });' +
-    '    ' +
-    '    document.addEventListener("mousemove", function(e) {' +
-    '      if (draggedElement) {' +
-    '        const container = document.getElementById("schema");' +
-    '        const rect = container.getBoundingClientRect();' +
-    '        let newLeft = e.clientX - rect.left - offsetX;' +
-    '        let newTop = e.clientY - rect.top - offsetY;' +
-    '        ' +
-    '        // Ограничиваем перемещение пределами контейнера' +
-    '        newLeft = Math.max(0, Math.min(newLeft, rect.width - draggedElement.offsetWidth));' +
-    '        newTop = Math.max(0, Math.min(newTop, rect.height - draggedElement.offsetHeight));' +
-    '        ' +
-    '        draggedElement.style.left = newLeft + "px";' +
-    '        draggedElement.style.top = newTop + "px";' +
-    '        ' +
-    '        // Здесь можно обновить SVG связи при перемещении' +
-    '      }' +
-    '    });' +
-    '    ' +
-    '    document.addEventListener("mouseup", function() {' +
-    '      if (draggedElement) {' +
-    '        draggedElement.style.zIndex = "";' +
-    '        draggedElement.style.opacity = "";' +
-    '        draggedElement = null;' +
-    '        ' +
-    '        // Перерисовать связи после перемещения' +
-    '        updateConnections();' +
-    '      }' +
-    '    });' +
-    '    ' +
-    '    function updateConnections() {' +
-    '      // Функция для обновления SVG линий при изменении позиций таблиц' +
-    '      console.log("Связи обновлены");' +
-    '    }' +
-    '  </script>' +
     '</body>' +
     '</html>';
   
   // Загрузка HTML в компонент TPixieHtmlView
-  Stream := TStringStream.Create(HTML, TEncoding.UTF8);
-  try
-    // PixieHtmlView.LoadFromStream(Stream); // Раскомментируйте при подключении TPixieHtmlView
-    // Для демонстрации покажем, что HTML готов
-    Label1.Caption := 'HTML сгенерирован! Длина: ' + IntToStr(Length(HTML)) + ' симв.';
-  finally
-    Stream.Free;
-  end;
-end;
-
-procedure TFormDBSchema.PixieHtmlViewMouseDown(Sender: TObject;
-  Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
-begin
-  if Button = mbLeft then
-  begin
-    FDragging := True;
-    FDragStartX := X;
-    FDragStartY := Y;
-    FOriginalLeft := PixieHtmlView.Left;
-    FOriginalTop := PixieHtmlView.Top;
-    PixieHtmlView.Cursor := crSizeAll;
-  end;
-end;
-
-procedure TFormDBSchema.PixieHtmlViewMouseMove(Sender: TObject;
-  Shift: TShiftState; X, Y: Integer);
-begin
-  if FDragging then
-  begin
-    PixieHtmlView.Left := FOriginalLeft + (X - FDragStartX);
-    PixieHtmlView.Top := FOriginalTop + (Y - FDragStartY);
-  end;
-end;
-
-procedure TFormDBSchema.PixieHtmlViewMouseUp(Sender: TObject;
-  Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
-begin
-  if FDragging then
-  begin
-    FDragging := False;
-    PixieHtmlView.Cursor := crHandPoint;
-  end;
+  PixieHtmlView.LoadFromString(HTML, '');
 end;
 
 end.
