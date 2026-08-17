@@ -1,0 +1,13 @@
+object Form1: TForm1
+  Left = 200
+  Top = 200
+  Width = 900
+  Height = 700
+  Caption = 'Схема базы данных - Pixie Demo'
+  Color = clWhite
+  Font.Color = clWindowText
+  Font.Height = -13
+  Font.Name = 'Segoe UI'
+  Font.Style = []
+  Position = poScreenCenter
+end
